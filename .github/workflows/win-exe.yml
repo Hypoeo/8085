@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build Windows EXE (w64devkit)
 
 on:
   workflow_dispatch:
@@ -13,43 +13,75 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup MSYS2 and install SDL3 toolchain
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-pkg-config
-            mingw-w64-ucrt-x86_64-sdl3
-
-      - name: Build standalone Sim8085.exe
-        shell: msys2 {0}
+      - name: Install w64devkit and SDL3
+        shell: pwsh
         run: |
-          set -euo pipefail
+          $ErrorActionPreference = "Stop"
 
-          SRC_FILE="main.cpp"
-          OUT_EXE="Sim8085.exe"
+          winget install --id skeeto.w64devkit --exact --accept-package-agreements --accept-source-agreements
 
-          if [ ! -f "$SRC_FILE" ]; then
-            echo "Error: $SRC_FILE not found in $(pwd)"
-            exit 1
-          fi
+          $sdlVersion = "3.2.8"
+          $sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-$sdlVersion/SDL3-devel-$sdlVersion-mingw.tar.gz"
+          $sdlArchive = "$env:RUNNER_TEMP\SDL3-mingw.tar.gz"
+          $sdlExtract = "$env:RUNNER_TEMP\SDL3-extract"
 
-          g++ -std=c++17 -O2 "$SRC_FILE" \
-            $(pkg-config --cflags sdl3) \
-            -Wl,-Bstatic \
-            $(pkg-config --static --libs sdl3) \
-            -Wl,-Bdynamic \
-            -lgdi32 -lopengl32 -limm32 -lole32 -loleaut32 -lsetupapi -lversion -lwinmm -lshlwapi \
-            -static-libgcc -static-libstdc++ \
-            -o "$OUT_EXE"
+          Invoke-WebRequest -Uri $sdlUrl -OutFile $sdlArchive
+          New-Item -ItemType Directory -Force -Path $sdlExtract | Out-Null
+          tar -xzf $sdlArchive -C $sdlExtract
 
-          echo "--- Linked non-system DLLs check ---"
-          objdump -p "$OUT_EXE" | grep -i "DLL Name:" || true
+          $sdlRoot = Get-ChildItem -Path $sdlExtract -Directory | Select-Object -First 1
+          if (-not $sdlRoot) {
+            throw "Failed to locate extracted SDL3 directory"
+          }
+          "SDL3_ROOT=$($sdlRoot.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Upload Windows EXE artifact
+      - name: Build Sim8085.exe with w64devkit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $w64Root = Get-ChildItem -Path "C:\","D:\" -Filter "w64devkit" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $w64Root) {
+            $wingetBin = Get-Command "w64devkit.exe" -ErrorAction SilentlyContinue
+            if ($wingetBin) {
+              $w64Root = Split-Path (Split-Path $wingetBin.Source -Parent) -Parent
+            }
+          }
+          if (-not $w64Root) {
+            throw "w64devkit directory not found"
+          }
+
+          $env:PATH = "$($w64Root.FullName)\bin;$env:PATH"
+          $archDir = "x86_64-w64-mingw32"
+          $sdlInc = "$env:SDL3_ROOT\$archDir\include"
+          $sdlLib = "$env:SDL3_ROOT\$archDir\lib"
+          $sdlBin = "$env:SDL3_ROOT\$archDir\bin\SDL3.dll"
+
+          if (-not (Test-Path "main.cpp")) {
+            throw "main.cpp not found in $(Get-Location)"
+          }
+
+          g++ -std=c++17 -O2 main.cpp `
+            "-I$sdlInc" `
+            "-L$sdlLib" `
+            -lSDL3 `
+            -lgdi32 -lopengl32 -limm32 -lole32 -loleaut32 -lsetupapi -lversion -lwinmm -lshlwapi `
+            -static-libgcc -static-libstdc++ `
+            -o Sim8085.exe
+
+          if (-not (Test-Path "Sim8085.exe")) {
+            throw "Sim8085.exe was not built"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist_win" | Out-Null
+          Copy-Item "Sim8085.exe" -Destination "dist_win\Sim8085.exe"
+          if (Test-Path $sdlBin) {
+            Copy-Item $sdlBin -Destination "dist_win\SDL3.dll"
+          }
+
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sim8085-Windows-EXE
-          path: Sim8085.exe
+          name: Sim8085-Windows-w64devkit
+          path: dist_win/
           if-no-files-found: error
