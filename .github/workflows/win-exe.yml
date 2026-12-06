@@ -18,8 +18,26 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          winget install --id skeeto.w64devkit --exact --accept-package-agreements --accept-source-agreements
+          # Fetch latest w64devkit 64-bit portable zip from GitHub releases
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/skeeto/w64devkit/releases/latest" -Headers @{ "User-Agent" = "GitHub-Actions" }
+          $asset = $rel.assets | Where-Object { $_.name -match "^w64devkit-x64-.*\.zip$" } | Select-Object -First 1
+          if (-not $asset) {
+            throw "Could not find w64devkit x64 zip asset in latest release"
+          }
 
+          $w64Zip = "$env:RUNNER_TEMP\w64devkit.zip"
+          $w64Out = "$env:RUNNER_TEMP\w64devkit_extract"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $w64Zip
+          New-Item -ItemType Directory -Force -Path $w64Out | Out-Null
+          Expand-Archive -Path $w64Zip -DestinationPath $w64Out -Force
+
+          $w64Bin = Get-ChildItem -Path $w64Out -Recurse -Filter "g++.exe" | Select-Object -First 1
+          if (-not $w64Bin) {
+            throw "g++.exe not found inside extracted w64devkit"
+          }
+          "W64DEVKIT_BIN=$($w64Bin.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          # Download SDL3 MinGW dev archive
           $sdlVersion = "3.2.8"
           $sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-$sdlVersion/SDL3-devel-$sdlVersion-mingw.tar.gz"
           $sdlArchive = "$env:RUNNER_TEMP\SDL3-mingw.tar.gz"
@@ -40,18 +58,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $w64Root = Get-ChildItem -Path "C:\","D:\" -Filter "w64devkit" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $w64Root) {
-            $wingetBin = Get-Command "w64devkit.exe" -ErrorAction SilentlyContinue
-            if ($wingetBin) {
-              $w64Root = Split-Path (Split-Path $wingetBin.Source -Parent) -Parent
-            }
-          }
-          if (-not $w64Root) {
-            throw "w64devkit directory not found"
-          }
-
-          $env:PATH = "$($w64Root.FullName)\bin;$env:PATH"
+          $env:PATH = "$env:W64DEVKIT_BIN;$env:PATH"
           $archDir = "x86_64-w64-mingw32"
           $sdlInc = "$env:SDL3_ROOT\$archDir\include"
           $sdlLib = "$env:SDL3_ROOT\$archDir\lib"
