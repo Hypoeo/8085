@@ -1,0 +1,123 @@
+name: Build macOS App
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build-app:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL3 and pkg-config
+        run: brew install sdl3 pkg-config
+
+      - name: Build standalone Sim8085.app
+        run: |
+          set -euo pipefail
+
+          APP_NAME="Sim8085"
+          BUNDLE_ID="com.local.sim8085"
+          SRC_FILE="main.cpp"
+
+          APP_DIR="$APP_NAME.app"
+          CONTENTS_DIR="$APP_DIR/Contents"
+          MACOS_DIR="$CONTENTS_DIR/MacOS"
+          FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
+
+          rm -rf "$APP_DIR" "$APP_NAME-macOS.zip"
+          mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR"
+
+          cat > "$CONTENTS_DIR/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>$APP_NAME</string>
+              <key>CFBundleIdentifier</key>
+              <string>$BUNDLE_ID</string>
+              <key>CFBundleName</key>
+              <string>$APP_NAME</string>
+              <key>CFBundleDisplayName</key>
+              <string>8085 Simulator</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+
+          SDL_CFLAGS="$(pkg-config --cflags sdl3)"
+          SDL_LIBS="$(pkg-config --libs sdl3)"
+
+          clang++ -std=c++17 -O2 "$SRC_FILE" \
+            $SDL_CFLAGS $SDL_LIBS \
+            -Wl,-rpath,@executable_path/../Frameworks \
+            -framework ApplicationServices \
+            -framework CoreText \
+            -o "$MACOS_DIR/$APP_NAME"
+
+          is_system_path() {
+            case "$1" in
+              /System/*|/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*)
+                return 0
+                ;;
+              *)
+                return 1
+                ;;
+            esac
+          }
+
+          bundle_deps_for() {
+            local target="$1"
+            while IFS= read -r dep; do
+              dep="$(echo "$dep" | awk '{$1=$1};1')"
+              [ -z "$dep" ] && continue
+              if is_system_path "$dep"; then
+                continue
+              fi
+              if [ -f "$dep" ]; then
+                local base
+                base="$(basename "$dep")"
+                local dest="$FRAMEWORKS_DIR/$base"
+                if [ ! -f "$dest" ]; then
+                  cp -L "$dep" "$dest"
+                  chmod 755 "$dest"
+                  install_name_tool -id "@rpath/$base" "$dest"
+                  bundle_deps_for "$dest"
+                fi
+                install_name_tool -change "$dep" "@rpath/$base" "$target"
+              fi
+            done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
+          }
+
+          bundle_deps_for "$MACOS_DIR/$APP_NAME"
+
+          for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
+            [ -e "$dylib" ] || continue
+            codesign --force --sign - "$dylib"
+          done
+          codesign --force --deep --sign - "$APP_DIR"
+
+          otool -L "$MACOS_DIR/$APP_NAME"
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP_DIR" "$APP_NAME-macOS.zip"
+
+      - name: Upload macOS app zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sim8085-macOS-App
+          path: Sim8085-macOS.zip
+          if-no-files-found: error
