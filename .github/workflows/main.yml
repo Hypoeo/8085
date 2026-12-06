@@ -1,24 +1,36 @@
-name: MacRDP
-on: 
+name: Mac SSH Debug
+
+on:
   workflow_dispatch:
+    inputs:
+      session_minutes:
+        description: "Keep runner open for (minutes)"
+        required: false
+        default: "15"
+
 jobs:
-  build:
-    name: MacRDP
+  debug:
     runs-on: macos-latest
-    
-    steps:                 
-    - name: Enabling Remote Access
-      env:
-        NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
-      run: |
-          curl -s -o start.sh -L "https://raw.githubusercontent.com/JohnnyNetsec/github-vm/main/mac/start.sh"
-          chmod +x start.sh
-          bash start.sh "$NGROK_AUTH_TOKEN"
-          
-    - name: Log In Details To VNC Server
-      run: |
-         chmod +x login.sh
-         bash login.sh
-         
-    - name: MacOS System running...
-      uses: mxschmitt/action-tmate@v2
+    timeout-minutes: 30
+    steps:
+      - name: Enable SSH and start ngrok tunnel
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo systemsetup -setremotelogin on
+
+          if ! command -v ngrok >/dev/null 2>&1; then
+            brew install ngrok/ngrok/ngrok
+          fi
+
+          ngrok config add-authtoken "$NGROK_AUTH_TOKEN"
+          ngrok tcp 22 --log=stdout > /tmp/ngrok.log 2>&1 &
+          sleep 3
+
+          curl -s http://127.0.0.1:4040/api/tunnels | grep -oE 'tcp://[^"]+' || cat /tmp/ngrok.log
+
+      - name: Hold session open
+        run: |
+          MINS="${{ inputs.session_minutes }}"
+          sleep "$((MINS * 60))"
