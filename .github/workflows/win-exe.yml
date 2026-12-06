@@ -1,4 +1,4 @@
-- name: Build Sim8085.exe with w64devkit
+  name: Build Sim8085.exe with w64devkit
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
