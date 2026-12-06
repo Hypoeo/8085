@@ -1,0 +1,55 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 and install SDL3 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-SDL3
+
+      - name: Build standalone Sim8085.exe
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+
+          SRC_FILE="main.cpp"
+          OUT_EXE="Sim8085.exe"
+
+          if [ ! -f "$SRC_FILE" ]; then
+            echo "Error: $SRC_FILE not found in $(pwd)"
+            exit 1
+          fi
+
+          g++ -std=c++17 -O2 "$SRC_FILE" \
+            $(pkg-config --cflags sdl3) \
+            -Wl,-Bstatic \
+            $(pkg-config --static --libs sdl3) \
+            -Wl,-Bdynamic \
+            -lgdi32 -lopengl32 -limm32 -lole32 -loleaut32 -lsetupapi -lversion -lwinmm -lshlwapi \
+            -static-libgcc -static-libstdc++ \
+            -o "$OUT_EXE"
+
+          echo "--- Linked non-system DLLs check ---"
+          objdump -p "$OUT_EXE" | grep -i "DLL Name:" || true
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sim8085-Windows-EXE
+          path: Sim8085.exe
+          if-no-files-found: error
