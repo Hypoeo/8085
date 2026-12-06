@@ -18,18 +18,15 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          # Fetch latest w64devkit 64-bit portable zip from GitHub releases
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/skeeto/w64devkit/releases/latest" -Headers @{ "User-Agent" = "GitHub-Actions" }
-          $asset = $rel.assets | Where-Object { $_.name -match "^w64devkit-x64-.*\.zip$" } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Could not find w64devkit x64 zip asset in latest release"
-          }
-
-          $w64Zip = "$env:RUNNER_TEMP\w64devkit.zip"
+          $w64Url = "https://github.com/skeeto/w64devkit/releases/download/v2.12.0/w64devkit-x64-2.12.0.7z.exe"
+          $w64Exe = "$env:RUNNER_TEMP\w64devkit-x64-2.12.0.7z.exe"
           $w64Out = "$env:RUNNER_TEMP\w64devkit_extract"
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $w64Zip
+
+          Invoke-WebRequest -Uri $w64Url -OutFile $w64Exe
           New-Item -ItemType Directory -Force -Path $w64Out | Out-Null
-          Expand-Archive -Path $w64Zip -DestinationPath $w64Out -Force
+
+          # Extract using 7z (available on GitHub Windows runners)
+          & 7z x $w64Exe "-o$w64Out" -y | Out-Null
 
           $w64Bin = Get-ChildItem -Path $w64Out -Recurse -Filter "g++.exe" | Select-Object -First 1
           if (-not $w64Bin) {
