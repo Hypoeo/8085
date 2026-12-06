@@ -1,15 +1,142 @@
-name: Mac Shell
+name: Build Static SDL3 Sim8085 DMG
 
 on:
   workflow_dispatch:
 
 jobs:
-  shell:
+  build-dmg:
     runs-on: macos-latest
-    timeout-minutes: 30
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Start interactive shell
-        run: curl -sSf https://sshx.io/get | sh -s run
+      - name: Install cmake and ninja
+        run: |
+          set -euo pipefail
+          brew install cmake ninja
+          cmake --version
+
+      - name: Build static SDL3 library
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/libsdl-org/SDL.git /tmp/SDL3-src
+          cmake -S /tmp/SDL3-src -B /tmp/SDL3-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_STATIC=ON \
+            -DSDL_SHARED=OFF
+          cmake --build /tmp/SDL3-build --parallel
+          ls -lh /tmp/SDL3-build/libSDL3.a
+
+      - name: Create build_mac.sh alongside main.cpp
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > build_mac.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          APP_NAME="Sim8085"
+          BUNDLE_ID="com.local.sim8085"
+          DMG_NAME="Sim8085-macOS.dmg"
+          SRC_FILE="main.cpp"
+
+          SDL3_SRC="/tmp/SDL3-src"
+          SDL3_LIB="/tmp/SDL3-build/libSDL3.a"
+
+          BUILD_DIR="build_mac"
+          APP_DIR="$BUILD_DIR/$APP_NAME.app"
+          CONTENTS_DIR="$APP_DIR/Contents"
+          MACOS_DIR="$CONTENTS_DIR/MacOS"
+          RESOURCES_DIR="$CONTENTS_DIR/Resources"
+          STAGE_DIR="$BUILD_DIR/dmg_stage"
+
+          if [ ! -f "$SRC_FILE" ]; then
+              echo "Error: $SRC_FILE not found in $(pwd)"
+              exit 1
+          fi
+
+          if [ ! -f "$SDL3_LIB" ]; then
+              echo "Error: Static library not found at $SDL3_LIB"
+              exit 1
+          fi
+
+          rm -rf "$BUILD_DIR" "$DMG_NAME"
+          mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$STAGE_DIR"
+
+          cat > "$CONTENTS_DIR/Info.plist" <<PLIST_EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>$APP_NAME</string>
+              <key>CFBundleIdentifier</key>
+              <string>$BUNDLE_ID</string>
+              <key>CFBundleName</key>
+              <string>$APP_NAME</string>
+              <key>CFBundleDisplayName</key>
+              <string>8085 Simulator</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleShortVersionString</key>
+              <string>1.0</string>
+              <key>CFBundleVersion</key>
+              <string>1</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+          </dict>
+          </plist>
+          PLIST_EOF
+
+          clang++ -std=c++17 -O2 "$SRC_FILE" "$SDL3_LIB" \
+              -I"$SDL3_SRC/include" \
+              -I"/tmp/SDL3-build/include-config-release" \
+              -framework Cocoa \
+              -framework Metal \
+              -framework QuartzCore \
+              -framework IOKit \
+              -framework CoreAudio \
+              -framework AudioToolbox \
+              -framework CoreVideo \
+              -framework CoreHaptics \
+              -framework GameController \
+              -framework ForceFeedback \
+              -framework UniformTypeIdentifiers \
+              -framework ApplicationServices \
+              -framework CoreText \
+              -o "$MACOS_DIR/$APP_NAME"
+
+          codesign --force --sign - "$APP_DIR"
+
+          echo "--- Linked libraries in $APP_NAME ---"
+          otool -L "$MACOS_DIR/$APP_NAME"
+
+          ditto "$APP_DIR" "$STAGE_DIR/$APP_NAME.app"
+          ln -s /Applications "$STAGE_DIR/Applications"
+
+          hdiutil create \
+              -volname "$APP_NAME" \
+              -srcfolder "$STAGE_DIR" \
+              -ov \
+              -format UDZO \
+              "$DMG_NAME"
+
+          hdiutil verify "$DMG_NAME"
+          echo "Done! Created $DMG_NAME"
+          EOF
+          chmod +x build_mac.sh
+
+      - name: Build DMG and save to dmg folder
+        run: |
+          set -euo pipefail
+          ./build_mac.sh
+          mkdir -p dmg
+          mv Sim8085-macOS.dmg dmg/Sim8085-macOS.dmg
+          ls -lh dmg/Sim8085-macOS.dmg
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sim8085-macOS-DMG
+          path: dmg/Sim8085-macOS.dmg
