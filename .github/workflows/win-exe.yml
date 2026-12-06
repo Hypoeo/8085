@@ -1,56 +1,4 @@
-name: Build Windows EXE (w64devkit)
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [ "main" ]
-
-jobs:
-  build-exe:
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install w64devkit and SDL3
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          $w64Url = "https://github.com/skeeto/w64devkit/releases/download/v2.12.0/w64devkit-x64-2.12.0.7z.exe"
-          $w64Exe = "$env:RUNNER_TEMP\w64devkit-x64-2.12.0.7z.exe"
-          $w64Out = "$env:RUNNER_TEMP\w64devkit_extract"
-
-          Invoke-WebRequest -Uri $w64Url -OutFile $w64Exe
-          New-Item -ItemType Directory -Force -Path $w64Out | Out-Null
-
-          # Extract using 7z (available on GitHub Windows runners)
-          & 7z x $w64Exe "-o$w64Out" -y | Out-Null
-
-          $w64Bin = Get-ChildItem -Path $w64Out -Recurse -Filter "g++.exe" | Select-Object -First 1
-          if (-not $w64Bin) {
-            throw "g++.exe not found inside extracted w64devkit"
-          }
-          "W64DEVKIT_BIN=$($w64Bin.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-          # Download SDL3 MinGW dev archive
-          $sdlVersion = "3.2.8"
-          $sdlUrl = "https://github.com/libsdl-org/SDL/releases/download/release-$sdlVersion/SDL3-devel-$sdlVersion-mingw.tar.gz"
-          $sdlArchive = "$env:RUNNER_TEMP\SDL3-mingw.tar.gz"
-          $sdlExtract = "$env:RUNNER_TEMP\SDL3-extract"
-
-          Invoke-WebRequest -Uri $sdlUrl -OutFile $sdlArchive
-          New-Item -ItemType Directory -Force -Path $sdlExtract | Out-Null
-          tar -xzf $sdlArchive -C $sdlExtract
-
-          $sdlRoot = Get-ChildItem -Path $sdlExtract -Directory | Select-Object -First 1
-          if (-not $sdlRoot) {
-            throw "Failed to locate extracted SDL3 directory"
-          }
-          "SDL3_ROOT=$($sdlRoot.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Build Sim8085.exe with w64devkit
+- name: Build Sim8085.exe with w64devkit
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -65,13 +13,27 @@ jobs:
             throw "main.cpp not found in $(Get-Location)"
           }
 
-          g++ -std=c++17 -O2 main.cpp `
-            "-I$sdlInc" `
-            "-L$sdlLib" `
-            -lSDL3 `
-            -lgdi32 -lopengl32 -limm32 -lole32 -loleaut32 -lsetupapi -lversion -lwinmm -lshlwapi `
-            -static-libgcc -static-libstdc++ `
-            -o Sim8085.exe
+          $staticSdl = Join-Path $sdlLib "libSDL3.a"
+          $sysLibs = @("-lgdi32", "-lopengl32", "-limm32", "-lole32", "-loleaut32", "-lsetupapi", "-lversion", "-lwinmm", "-lshlwapi", "-lhid", "-lcfgmgr32", "-luuid")
+
+          if (Test-Path $staticSdl) {
+            Write-Host "Linking static SDL3: $staticSdl"
+            g++ -std=c++17 -O2 main.cpp `
+              "-I$sdlInc" `
+              $staticSdl `
+              $sysLibs `
+              -static-libgcc -static-libstdc++ `
+              -o Sim8085.exe
+          } else {
+            Write-Host "Static libSDL3.a not found; linking via $sdlLib"
+            g++ -std=c++17 -O2 main.cpp `
+              "-I$sdlInc" `
+              "-L$sdlLib" `
+              -lSDL3 `
+              $sysLibs `
+              -static-libgcc -static-libstdc++ `
+              -o Sim8085.exe
+          }
 
           if (-not (Test-Path "Sim8085.exe")) {
             throw "Sim8085.exe was not built"
@@ -83,9 +45,5 @@ jobs:
             Copy-Item $sdlBin -Destination "dist_win\SDL3.dll"
           }
 
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Sim8085-Windows-w64devkit
-          path: dist_win/
-          if-no-files-found: error
+          Write-Host "--- Imported DLLs in Sim8085.exe ---"
+          & objdump -p Sim8085.exe | Select-String -Pattern "DLL Name:"
