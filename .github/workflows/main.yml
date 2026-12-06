@@ -1,4 +1,4 @@
-name: Build Static SDL3 Sim8085 DMG
+name: Build Sim8085 macOS DMG
 
 on:
   workflow_dispatch:
@@ -10,24 +10,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install cmake and ninja
+      - name: Install SDL3 and pkg-config
         run: |
           set -euo pipefail
-          brew install cmake ninja
-          cmake --version
+          brew install sdl3 pkg-config
+          pkg-config --modversion sdl3
 
-      - name: Build static SDL3 library
-        run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/libsdl-org/SDL.git /tmp/SDL3-src
-          cmake -S /tmp/SDL3-src -B /tmp/SDL3-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DSDL_STATIC=ON \
-            -DSDL_SHARED=OFF
-          cmake --build /tmp/SDL3-build --parallel
-          ls -lh /tmp/SDL3-build/libSDL3.a
-
-      - name: Create build_mac.sh alongside main.cpp
+      - name: Create build script in same folder as main.cpp
         run: |
           set -euo pipefail
           cat <<'EOF' > build_mac.sh
@@ -39,13 +28,11 @@ jobs:
           DMG_NAME="Sim8085-macOS.dmg"
           SRC_FILE="main.cpp"
 
-          SDL3_SRC="/tmp/SDL3-src"
-          SDL3_LIB="/tmp/SDL3-build/libSDL3.a"
-
           BUILD_DIR="build_mac"
           APP_DIR="$BUILD_DIR/$APP_NAME.app"
           CONTENTS_DIR="$APP_DIR/Contents"
           MACOS_DIR="$CONTENTS_DIR/MacOS"
+          FRAMEWORKS_DIR="$CONTENTS_DIR/Frameworks"
           RESOURCES_DIR="$CONTENTS_DIR/Resources"
           STAGE_DIR="$BUILD_DIR/dmg_stage"
 
@@ -54,13 +41,8 @@ jobs:
               exit 1
           fi
 
-          if [ ! -f "$SDL3_LIB" ]; then
-              echo "Error: Static library not found at $SDL3_LIB"
-              exit 1
-          fi
-
           rm -rf "$BUILD_DIR" "$DMG_NAME"
-          mkdir -p "$MACOS_DIR" "$RESOURCES_DIR" "$STAGE_DIR"
+          mkdir -p "$MACOS_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR" "$STAGE_DIR"
 
           cat > "$CONTENTS_DIR/Info.plist" <<PLIST_EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -89,25 +71,62 @@ jobs:
           </plist>
           PLIST_EOF
 
-          clang++ -std=c++17 -O2 "$SRC_FILE" "$SDL3_LIB" \
-              -I"$SDL3_SRC/include" \
-              -I"/tmp/SDL3-build/include-config-release" \
-              -framework Cocoa \
-              -framework Metal \
-              -framework QuartzCore \
-              -framework IOKit \
-              -framework CoreAudio \
-              -framework AudioToolbox \
-              -framework CoreVideo \
-              -framework CoreHaptics \
-              -framework GameController \
-              -framework ForceFeedback \
-              -framework UniformTypeIdentifiers \
+          SDL_CFLAGS="$(pkg-config --cflags sdl3)"
+          SDL_LIBS="$(pkg-config --libs --static sdl3 2>/dev/null || pkg-config --libs sdl3)"
+
+          clang++ -std=c++17 -O2 "$SRC_FILE" \
+              $SDL_CFLAGS $SDL_LIBS \
+              -Wl,-rpath,@executable_path/../Frameworks \
               -framework ApplicationServices \
               -framework CoreText \
+              -framework AVFoundation \
+              -framework CoreMedia \
+              -framework UserNotifications \
+              -framework Security \
+              -framework Carbon \
               -o "$MACOS_DIR/$APP_NAME"
 
-          codesign --force --sign - "$APP_DIR"
+          is_system_path() {
+              case "$1" in
+                  /System/*|/usr/lib/*|@executable_path/*|@loader_path/*|@rpath/*)
+                      return 0
+                      ;;
+                  *)
+                      return 1
+                      ;;
+              esac
+          }
+
+          bundle_deps_for() {
+              local target="$1"
+              while IFS= read -r dep; do
+                  dep="$(echo "$dep" | awk '{$1=$1};1')"
+                  [ -z "$dep" ] && continue
+                  if is_system_path "$dep"; then
+                      continue
+                  fi
+                  if [ -f "$dep" ]; then
+                      local base
+                      base="$(basename "$dep")"
+                      local dest="$FRAMEWORKS_DIR/$base"
+                      if [ ! -f "$dest" ]; then
+                          cp -L "$dep" "$dest"
+                          chmod 755 "$dest"
+                          install_name_tool -id "@rpath/$base" "$dest"
+                          bundle_deps_for "$dest"
+                      fi
+                      install_name_tool -change "$dep" "@rpath/$base" "$target"
+                  fi
+              done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
+          }
+
+          bundle_deps_for "$MACOS_DIR/$APP_NAME"
+
+          for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
+              [ -e "$dylib" ] || continue
+              codesign --force --sign - "$dylib"
+          done
+          codesign --force --deep --sign - "$APP_DIR"
 
           echo "--- Linked libraries in $APP_NAME ---"
           otool -L "$MACOS_DIR/$APP_NAME"
@@ -127,7 +146,7 @@ jobs:
           EOF
           chmod +x build_mac.sh
 
-      - name: Build DMG and save to dmg folder
+      - name: Run build script and save DMG to dmg folder
         run: |
           set -euo pipefail
           ./build_mac.sh
