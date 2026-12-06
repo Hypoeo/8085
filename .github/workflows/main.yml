@@ -1,36 +1,15 @@
-name: Mac SSH Debug
+name: Mac Shell
 
 on:
   workflow_dispatch:
-    inputs:
-      session_minutes:
-        description: "Keep runner open for (minutes)"
-        required: false
-        default: "15"
 
 jobs:
-  debug:
+  shell:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - name: Enable SSH and start ngrok tunnel
-        env:
-          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
-        run: |
-          set -euo pipefail
-          sudo systemsetup -setremotelogin on
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-          if ! command -v ngrok >/dev/null 2>&1; then
-            brew install ngrok/ngrok/ngrok
-          fi
-
-          ngrok config add-authtoken "$NGROK_AUTH_TOKEN"
-          ngrok tcp 22 --log=stdout > /tmp/ngrok.log 2>&1 &
-          sleep 3
-
-          curl -s http://127.0.0.1:4040/api/tunnels | grep -oE 'tcp://[^"]+' || cat /tmp/ngrok.log
-
-      - name: Hold session open
-        run: |
-          MINS="${{ inputs.session_minutes }}"
-          sleep "$((MINS * 60))"
+      - name: Start interactive shell
+        run: curl -sSf https://sshx.io/get | sh -s run
